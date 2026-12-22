@@ -213,7 +213,8 @@ def test_raw_dicts_and_tokens(tracker):
     tracker.record(ANTHROPIC_MSG)
     tracker.record({"model_version": "gemini-2.5-pro", "usage_metadata": {
         "prompt_token_count": 1000, "candidates_token_count": 100, "thoughts_token_count": 50}})
-    assert tracker.records[-1].cost_usd == pytest.approx((1000 * 1.25 + 150 * 10) / 1e6)
+    # 2.5 Pro now routes to 3.8 Flash and is billed at 3.8 Flash rates.
+    assert tracker.records[-1].cost_usd == pytest.approx((1000 * 0.75 + 150 * 3.75) / 1e6)
     tracker.record_tokens("claude-opus-5-5", input_tokens=1_000_000, output_tokens=0)
     assert tracker.records[-1].cost_usd == pytest.approx(4.0)
     assert tracker.records[0].cost_usd == pytest.approx(CHAT_COST)
@@ -222,9 +223,47 @@ def test_raw_dicts_and_tokens(tracker):
 
 def test_model_name_variants():
     for name in ["claude-opus-5-5", "anthropic/claude-opus-5-5", "anthropic.claude-opus-5-5",
-                 "claude-sonnet-4-5-20250929", "gpt-5.5-2026-04-23", "openai/gpt-5.5"]:
+                 "claude-sonnet-4-5-20250929", "gpt-5.5-2026-04-23", "openai/gpt-5.5",
+                 "gemini-helium", "gemini/gemini-helium", "models/gemini-helium",
+                 "gemini-4-helium", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"]:
         assert vum.lookup_price(name) is not None, name
     assert vum.lookup_price("/scratch/models/my-finetuned-qwen") is None
+
+
+def test_gemini_helium_and_gemini4_list_prices():
+    # Official AI Studio prices, USD per 1M tokens, checked 2026-12-22.
+    cases = [
+        ("gemini-helium", 1.50, 7.50, 0.075, 0.75, 3.75, 2.70, 13.50),
+        ("gemini-4-hydrogen", 1.50, 7.50, 0.075, 0.75, 3.75, 2.70, 13.50),
+        ("gemini-4-neon", 3.00, 15.00, 0.15, 1.50, 7.50, 5.40, 27.00),
+        ("gemini-4-carbon", 4.00, 20.00, 0.20, 2.00, 10.00, 7.20, 36.00),
+        ("gemini-4-argon", 4.00, 20.00, 0.20, 2.00, 10.00, 7.20, 36.00),
+    ]
+    for model, inp, out, cache, batch_in, batch_out, pri_in, pri_out in cases:
+        u = vum.Usage(provider="gemini", model=model, input_tokens=1_000_000, output_tokens=1_000_000)
+        assert vum.compute_cost(u).total_usd == pytest.approx(inp + out), model
+        u = vum.Usage(provider="gemini", model=model, cache_read_tokens=1_000_000)
+        assert vum.compute_cost(u).total_usd == pytest.approx(cache), model
+        u = vum.Usage(provider="gemini", model=model, input_tokens=1_000_000,
+                      output_tokens=1_000_000, service_tier="batch")
+        assert vum.compute_cost(u).total_usd == pytest.approx(batch_in + batch_out), model
+        u = vum.Usage(provider="gemini", model=model, input_tokens=1_000_000,
+                      output_tokens=1_000_000, service_tier="flex")
+        assert vum.compute_cost(u).total_usd == pytest.approx(batch_in + batch_out), model
+        u = vum.Usage(provider="gemini", model=model, input_tokens=1_000_000,
+                      output_tokens=1_000_000, service_tier="priority")
+        assert vum.compute_cost(u).total_usd == pytest.approx(pri_in + pri_out), model
+
+
+def test_deprecated_gemini_ids_use_billed_successor_rates():
+    # Google reroutes these IDs and bills the replacement model.
+    u = vum.Usage(provider="gemini", model="gemini-3.5-flash", input_tokens=1_000_000, output_tokens=1_000_000)
+    assert vum.compute_cost(u).total_usd == pytest.approx(0.75 + 3.75)
+    u = vum.Usage(provider="gemini", model="gemini-2.5-flash", input_tokens=1_000_000, output_tokens=1_000_000)
+    assert vum.compute_cost(u).total_usd == pytest.approx(0.30 + 2.50)
+    u = vum.Usage(provider="gemini", model="gemini-2.5-pro", input_tokens=250_000, output_tokens=1000)
+    # 3.8 Flash has no 200k long-context surcharge.
+    assert vum.compute_cost(u).total_usd == pytest.approx((250_000 * 0.75 + 1000 * 3.75) / 1e6)
 
 
 def test_long_context_and_batch_tiers():

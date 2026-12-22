@@ -12,8 +12,9 @@ long-context tiers. Sources, highest priority first:
    ``VLM_USAGE_AUTO_UPDATE=0``, e.g. on nodes without internet).
 3. The snapshot bundled in ``data/prices_snapshot.json``.
 
-``data/price_corrections.json`` is applied on top of 2 and 3 for the few
-entries where LiteLLM disagrees with the provider's published price.
+``data/price_corrections.json`` is applied on top of 2 and 3 for entries
+where LiteLLM disagrees with the provider's published price, including
+Gemini IDs that Google still accepts but bills at a replacement model's rates.
 
 All rates are USD per token internally; the public helpers that take or show
 prices use USD per 1M tokens, the unit provider pricing pages use.
@@ -106,8 +107,20 @@ def _load_table() -> Dict[str, dict]:
             except Exception as exc:
                 warnings.warn(f"vlm_usage_monitor: ignoring unreadable price cache {path}: {exc}")
         for name, fix in json.loads(CORRECTIONS_PATH.read_text()).items():
-            if name in table and isinstance(fix, dict):
-                table[name] = {**table[name], **{k: v for k, v in fix.items() if not k.startswith("_")}}
+            if name.startswith("_") or not isinstance(fix, dict):
+                continue
+            merged = dict(table.get(name) or {})
+            for k, v in fix.items():
+                if k.startswith("_"):
+                    continue
+                if v is None:
+                    merged.pop(k, None)
+                else:
+                    merged[k] = v
+            for k in fix.get("_remove", []):
+                merged.pop(k, None)
+            if merged:
+                table[name] = merged
         env_file = os.environ.get("VLM_USAGE_PRICES")
         if env_file:
             for name, spec in json.loads(Path(env_file).read_text()).items():
@@ -156,6 +169,30 @@ def register_price(
     )
 
 
+def _priced_entry(table: Dict[str, dict], key: str, seen: Optional[set] = None) -> Optional[tuple]:
+    """Return ``(matched_key, entry)``, following LiteLLM ``alias_of`` links."""
+    entry = table.get(key)
+    if not isinstance(entry, dict):
+        return None
+    alias = entry.get("alias_of")
+    if alias:
+        seen = seen or set()
+        if key in seen:
+            return None
+        seen.add(key)
+        resolved = _priced_entry(table, alias, seen)
+        if resolved:
+            return resolved
+        stripped = alias.split("/", 1)[-1]
+        if stripped != alias:
+            resolved = _priced_entry(table, stripped, seen)
+            if resolved:
+                return resolved
+    if "input_cost_per_token" in entry:
+        return key, entry
+    return None
+
+
 def lookup(model: Optional[str]) -> Optional[tuple]:
     """Return ``(matched_key, entry)`` for a model name, or None if unpriced."""
     if not model:
@@ -174,13 +211,13 @@ def lookup(model: Optional[str]) -> Optional[tuple]:
     for cand in candidates:
         if cand in _overrides:
             return cand, _overrides[cand]
-        entry = table.get(cand)
-        if entry and "input_cost_per_token" in entry:
-            return cand, entry
+        found = _priced_entry(table, cand)
+        if found:
+            return found
     for provider in ("anthropic", "openai", "gemini", "xai", "deepseek", "mistral"):
-        entry = table.get(f"{provider}/{candidates[-1]}")
-        if entry and "input_cost_per_token" in entry:
-            return f"{provider}/{candidates[-1]}", entry
+        found = _priced_entry(table, f"{provider}/{candidates[-1]}")
+        if found:
+            return found
     return None
 
 
