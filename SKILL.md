@@ -115,5 +115,10 @@ token split per model, and say which calls were unpriced.
   Other server-side tool fees, image-generation and audio are not priced.
 - `data/price_corrections.json` holds fixes where LiteLLM disagrees with the
   provider's own price page; add an entry there if you find another.
+- Gemini Developer API list prices were checked against Google AI Studio on
+  2026-12-22, including Helium (`gemini-helium`, $1.50 / $7.50 per 1M tokens).
+  Deprecated IDs that Google still accepts are priced at the replacement
+  model's billed rates (for example `gemini-2.5-pro` → `gemini-3.8-flash`).
+  Gemini 3.6/3.8 Flash list prices double on 2027-01-01.
 - Calls made through `with_raw_response` / `with_streaming_response` are not
   patched; record those with `record(response.parse())`.
